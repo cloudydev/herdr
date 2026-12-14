@@ -47,6 +47,42 @@ fn tab_overflow_controls_scroll_the_client_owned_tab_bar() {
 }
 
 #[test]
+fn hide_tab_bar_omits_tab_bar_and_hits_even_with_multiple_tabs() {
+    let mut snapshot = snapshot();
+    snapshot.tabs.push(ClientShellTab {
+        tab_id: "tab_2".into(),
+        workspace_id: "ws_1".into(),
+        number: 2,
+        label: "two".into(),
+        custom_label: false,
+        zoomed: false,
+        focused: false,
+        agent_status: AgentStatus::Idle,
+    });
+
+    let mut config = Config::default();
+    config.ui.hide_tab_bar = true;
+    config.ui.hide_tab_bar_when_single_tab = false;
+
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(snapshot));
+    state.set_pane_surface(surface());
+
+    let frame = state.compose(106, 30).expect("hidden tab bar compose");
+    assert_eq!(state.surface_size(106, 30).rows, 30);
+    assert!(state.hits.tabs.is_empty());
+    assert!(state.hits.new_tab.is_empty());
+    assert!(state.hits.tab_scroll_left.is_empty());
+    assert!(state.hits.tab_scroll_right.is_empty());
+
+    let top_row: String = frame.cells[..usize::from(frame.width)]
+        .iter()
+        .map(|cell| cell.symbol.as_str())
+        .collect();
+    assert!(!top_row.contains("two"));
+}
+
+#[test]
 fn focused_last_overflow_tab_shows_its_full_label() {
     let mut projected = snapshot();
     let labels = [

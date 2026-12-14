@@ -143,6 +143,7 @@ impl ClientShellConfig {
             sidebar_collapsed_mode: config.ui.sidebar_collapsed_mode,
             mobile_width_threshold: config.ui.mobile_width_threshold,
             tab_bar_position: config.ui.tab_bar_position,
+            hide_tab_bar: config.ui.hide_tab_bar,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
@@ -370,6 +371,7 @@ impl ClientShellConfig {
                 self.sidebar_collapsed_mode = ui.sidebar_collapsed_mode;
                 self.mobile_width_threshold = ui.mobile_width_threshold;
                 self.tab_bar_position = ui.tab_bar_position;
+                self.hide_tab_bar = ui.hide_tab_bar;
                 self.hide_tab_bar_when_single_tab = ui.hide_tab_bar_when_single_tab;
                 self.spaces = ui.sidebar.spaces.clone();
                 self.agents = ui.sidebar.agents.clone();
@@ -438,7 +440,9 @@ impl ClientShellConfig {
         }
         .min(cols.saturating_sub(1));
         let main = Rect::new(sidebar_width, 0, cols.saturating_sub(sidebar_width), rows);
-        let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
+        let show_tab_bar = rows > 1
+            && !self.hide_tab_bar
+            && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
         let tab_height = u16::from(show_tab_bar);
         let (tab_bar, pane_surface) = match self.tab_bar_position {
             TabBarPositionConfig::Top => (
@@ -503,6 +507,7 @@ mod tests {
         let mut shell = ClientShellConfig::from_config(&Config::default());
         let mut next = Config::default();
         next.ui.sidebar_width = 31;
+        next.ui.hide_tab_bar = true;
         next.ui.tab_bar_position = TabBarPositionConfig::Bottom;
         next.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
         next.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
@@ -513,6 +518,7 @@ mod tests {
 
         assert!(diagnostics.is_empty());
         assert_eq!(shell.sidebar_width, 31);
+        assert!(shell.hide_tab_bar);
         assert_eq!(shell.tab_bar_position, TabBarPositionConfig::Bottom);
         assert_eq!(
             shell.agent_panel_sort,
@@ -585,5 +591,26 @@ mod tests {
             shell.keybinds.prefix,
             vec![(KeyCode::Char('x'), KeyModifiers::CONTROL)]
         );
+    }
+
+    #[test]
+    fn hide_tab_bar_reclaims_tab_row_regardless_of_tab_count_or_position() {
+        let mut config = Config::default();
+        config.ui.hide_tab_bar = true;
+        config.ui.hide_tab_bar_when_single_tab = false;
+
+        for position in [TabBarPositionConfig::Top, TabBarPositionConfig::Bottom] {
+            config.ui.tab_bar_position = position;
+            let shell = ClientShellConfig::from_config(&config);
+
+            for tab_count in [0, 1, 3] {
+                let layout = shell.layout(100, 30, false, tab_count, 26);
+                assert!(layout.tab_bar.is_empty());
+                assert_eq!(layout.pane_surface.y, 0);
+                assert_eq!(layout.pane_surface.height, 30);
+            }
+
+            assert_eq!(shell.initial_surface_size(100, 30).rows, 30);
+        }
     }
 }
