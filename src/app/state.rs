@@ -20,6 +20,15 @@ pub(crate) struct PopupPaneState {
     pub terminal_id: crate::terminal::TerminalId,
     pub width: Option<crate::popup_size::PopupSize>,
     pub height: Option<crate::popup_size::PopupSize>,
+    pub persistent_key: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HiddenPopupPaneState {
+    pub pane_id: PaneId,
+    pub terminal_id: crate::terminal::TerminalId,
+    pub width: Option<crate::popup_size::PopupSize>,
+    pub height: Option<crate::popup_size::PopupSize>,
 }
 
 use crate::terminal_theme::{HostAppearance, TerminalTheme};
@@ -984,6 +993,8 @@ pub struct AppState {
     pub(crate) plugin_panes: std::collections::HashMap<PaneId, PluginPaneRecord>,
     /// Session-modal terminal popup. This is intentionally outside workspace layouts.
     pub(crate) popup_pane: Option<PopupPaneState>,
+    /// Persistent popup panes that are currently hidden and kept alive for reuse.
+    pub(crate) hidden_popups: std::collections::HashMap<String, HiddenPopupPaneState>,
     /// Recent plugin action/event command executions.
     pub(crate) plugin_command_logs: Vec<crate::api::schema::PluginCommandLogInfo>,
     pub(crate) next_plugin_command_log_id: u64,
@@ -1222,6 +1233,7 @@ impl AppState {
             installed_plugins: std::collections::HashMap::new(),
             plugin_panes: std::collections::HashMap::new(),
             popup_pane: None,
+            hidden_popups: std::collections::HashMap::new(),
             plugin_command_logs: Vec::new(),
             next_plugin_command_log_id: 1,
             plugin_commands_in_flight: 0,
@@ -1407,6 +1419,19 @@ impl AppState {
                 !attached_terminal_ids.contains(&popup.terminal_id),
                 "popup terminal {} must not be attached to a tiled pane",
                 popup.terminal_id
+            );
+        }
+        for (key, hidden) in &self.hidden_popups {
+            assert!(
+                self.terminals.contains_key(&hidden.terminal_id),
+                "hidden popup {key:?} ({:?}) references missing terminal {}",
+                hidden.pane_id,
+                hidden.terminal_id
+            );
+            assert!(
+                !attached_terminal_ids.contains(&hidden.terminal_id),
+                "hidden popup terminal {} must not be attached to a tiled pane",
+                hidden.terminal_id
             );
         }
         for &pane_id in self.plugin_panes.keys() {

@@ -134,6 +134,8 @@ pub struct CommandKeybindConfig {
     pub width: Option<PopupSize>,
     /// Optional popup height as cells or a percentage string when type = "popup".
     pub height: Option<PopupSize>,
+    /// Keep popup process alive across close/reopen when type = "popup". Default: false.
+    pub persistent: bool,
 }
 
 impl Default for CommandKeybindConfig {
@@ -145,6 +147,7 @@ impl Default for CommandKeybindConfig {
             description: None,
             width: None,
             height: None,
+            persistent: false,
         }
     }
 }
@@ -334,6 +337,7 @@ pub struct CustomCommandKeybind {
     pub description: Option<String>,
     pub width: Option<PopupSize>,
     pub height: Option<PopupSize>,
+    pub persistent: bool,
 }
 
 /// Parsed keybinds for Herdr actions.
@@ -832,8 +836,8 @@ fn append_custom_command_bindings(
             CommandKeybindType::Popup => CustomCommandAction::Popup,
             CommandKeybindType::PluginAction => CustomCommandAction::PluginAction,
         };
-        let (width, height) = if action == CustomCommandAction::Popup {
-            (command.width, command.height)
+        let (width, height, persistent) = if action == CustomCommandAction::Popup {
+            (command.width, command.height, command.persistent)
         } else {
             if command.width.is_some() || command.height.is_some() {
                 let diag = format!(
@@ -842,7 +846,14 @@ fn append_custom_command_bindings(
                 warn!(message = %diag, "config diagnostic");
                 diagnostics.push(diag);
             }
-            (None, None)
+            if command.persistent {
+                let diag = format!(
+                    "persistent on non-popup custom command: keys.command[{index}]; ignoring persistent"
+                );
+                warn!(message = %diag, "config diagnostic");
+                diagnostics.push(diag);
+            }
+            (None, None, false)
         };
         let label = bindings.label().unwrap_or_else(|| "unset".to_string());
         keybinds.custom_commands.push(CustomCommandKeybind {
@@ -853,6 +864,7 @@ fn append_custom_command_bindings(
             description: command.description.clone(),
             width,
             height,
+            persistent,
         });
     }
 }
@@ -2552,6 +2564,28 @@ height = "80%"
             keybinds.custom_commands[0].height,
             Some(PopupSize::Percent(80))
         );
+        assert!(!keybinds.custom_commands[0].persistent);
+    }
+
+    #[test]
+    fn custom_popup_command_persistent_parses() {
+        let config: Config = toml::from_str(
+            r#"
+[[keys.command]]
+key = "cmd+p"
+command = "scratchpad"
+type = "popup"
+persistent = true
+"#,
+        )
+        .unwrap();
+        let keybinds = config.keybinds();
+        assert_eq!(keybinds.custom_commands.len(), 1);
+        assert_eq!(
+            keybinds.custom_commands[0].action,
+            CustomCommandAction::Popup
+        );
+        assert!(keybinds.custom_commands[0].persistent);
     }
 
     #[test]

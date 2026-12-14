@@ -226,19 +226,38 @@ impl App {
         }
     }
 
-    fn spawn_custom_popup_command(
+    pub(crate) fn spawn_custom_popup_command(
         &mut self,
         binding: &crate::config::CustomCommandKeybind,
     ) -> io::Result<()> {
+        let geometry = crate::app::popup::PopupGeometry {
+            width: binding.width,
+            height: binding.height,
+        };
+        if binding.persistent {
+            if let Some(popup) = self.state.popup_pane.as_ref() {
+                if popup.persistent_key.as_deref() == Some(binding.command.as_str()) {
+                    self.close_popup_pane();
+                    return Ok(());
+                }
+                self.close_popup_pane();
+            }
+            if self.reattach_persistent_popup(&binding.command, geometry)? {
+                return Ok(());
+            }
+        }
         self.spawn_popup_shell_command(
             &binding.command,
             None,
             self.custom_command_env().0,
-            crate::app::popup::PopupGeometry {
-                width: binding.width,
-                height: binding.height,
-            },
-        )
+            geometry,
+        )?;
+        if binding.persistent {
+            if let Some(popup) = self.state.popup_pane.as_mut() {
+                popup.persistent_key = Some(binding.command.clone());
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn custom_command_env(&self) -> (Vec<(String, String)>, Option<std::path::PathBuf>) {
@@ -592,6 +611,7 @@ mod tests {
             description: Some("safe description".into()),
             width: None,
             height: None,
+            persistent: false,
         }
     }
 

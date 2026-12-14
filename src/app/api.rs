@@ -228,7 +228,10 @@ impl App {
                 .as_ref()
                 .is_some_and(|popup| popup.pane_id == *pane_id)
             {
-                self.close_popup_pane();
+                self.destroy_popup_pane();
+                return Vec::new();
+            }
+            if self.destroy_hidden_popup_by_pane_id(*pane_id) {
                 return Vec::new();
             }
             if worktree_restore_failed {

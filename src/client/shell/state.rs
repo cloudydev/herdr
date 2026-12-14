@@ -768,6 +768,13 @@ pub(super) struct ClientInputContext {
 
 type ClientInputLeases = crate::input::InputLeaseTable<u8, ClientInputContext, ClientInputTarget>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PopupRevealState {
+    pub(super) terminal_id: String,
+    pub(super) deadline: std::time::Instant,
+    pub(super) revealed: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ClientPaneClick {
     pub(super) pane_id: String,
@@ -942,6 +949,7 @@ pub(crate) struct ClientShellState {
     pub(super) input_leases: ClientInputLeases,
     pub(super) popup_pending: bool,
     pub(super) popup_pending_deadline: Option<std::time::Instant>,
+    pub(super) popup_reveal: Option<PopupRevealState>,
     pub(super) next_request_id: u64,
     pub(super) pending_requests: HashMap<String, PendingEndpointRequest>,
     pub(super) pending_integration_installs: usize,
@@ -1110,6 +1118,7 @@ impl ClientShellState {
             input_leases: ClientInputLeases::default(),
             popup_pending: false,
             popup_pending_deadline: None,
+            popup_reveal: None,
             next_request_id: 1,
             pending_requests: HashMap::new(),
             pending_integration_installs: 0,
@@ -1265,6 +1274,7 @@ impl ClientShellState {
         self.pane_scroll_targets.clear();
         self.popup_pending = false;
         self.popup_pending_deadline = None;
+        self.popup_reveal = None;
         self.pending_integration_installs = 0;
         self.endpoint_notice_seen.clear();
         self.visible_endpoint_notice = None;
@@ -1709,9 +1719,30 @@ impl ClientShellState {
             self.endpoint_error = None;
             self.endpoint_error_deadline = None;
         }
-        if next_popup.is_some() {
+        if next_popup.is_some() || previous_popup.is_some() {
             self.popup_pending = false;
             self.popup_pending_deadline = None;
+        }
+        match surface.popup.as_deref() {
+            Some(popup) => {
+                let has_visible = popup_frame_has_visible_content(&popup.frame);
+                if let Some(reveal) = self
+                    .popup_reveal
+                    .as_mut()
+                    .filter(|reveal| reveal.terminal_id == popup.terminal_id)
+                {
+                    reveal.revealed |= has_visible;
+                } else {
+                    self.popup_reveal = Some(PopupRevealState {
+                        terminal_id: popup.terminal_id.clone(),
+                        deadline: std::time::Instant::now() + std::time::Duration::from_millis(120),
+                        revealed: has_visible,
+                    });
+                }
+            }
+            None => {
+                self.popup_reveal = None;
+            }
         }
         let selection_pane = match &self.word_selection_gesture {
             Some(gesture) => Some(&gesture.pane_id),
@@ -1821,6 +1852,34 @@ impl ClientShellState {
         }
     }
 
+    pub(crate) fn tick_popup_reveal(&mut self, now: std::time::Instant) -> bool {
+        let Some(reveal) = self.popup_reveal.as_mut() else {
+            return false;
+        };
+        if !reveal.revealed && now >= reveal.deadline {
+            reveal.revealed = true;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn should_render_popup(
+        &self,
+        popup: &crate::protocol::ClientShellPopupSurface,
+    ) -> bool {
+        if popup_frame_has_visible_content(&popup.frame) {
+            return true;
+        }
+        let Some(reveal) = self
+            .popup_reveal
+            .as_ref()
+            .filter(|reveal| reveal.terminal_id == popup.terminal_id)
+        else {
+            return true;
+        };
+        reveal.revealed || std::time::Instant::now() >= reveal.deadline
+    }
+
     pub(crate) fn show_copy_feedback(&mut self, now: std::time::Instant) -> bool {
         if !self.config.clipboard_toast_enabled {
             return false;
@@ -1885,6 +1944,12 @@ impl ClientShellState {
         self.selection_autoscroll_deadline
             .into_iter()
             .chain(self.selection_repaint_deadline)
+            .chain(
+                self.popup_reveal
+                    .as_ref()
+                    .filter(|reveal| !reveal.revealed)
+                    .map(|reveal| reveal.deadline),
+            )
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)
@@ -1896,4 +1961,11 @@ impl ClientShellState {
         self.hits = ShellHitMap::default();
         self.host_mouse_pixels = None;
     }
+}
+
+fn popup_frame_has_visible_content(frame: &FrameData) -> bool {
+    frame
+        .cells
+        .iter()
+        .any(|cell| !cell.symbol.is_empty() && !cell.symbol.chars().all(char::is_whitespace))
 }

@@ -260,6 +260,12 @@ impl ClientShellConfig {
             )?,
             ClientShellKeybindingSource::RemoteLocal => return Ok(()),
             ClientShellKeybindingSource::Local => {
+                let local_custom_commands = crate::config::Config {
+                    keys: self.local_keys.clone(),
+                    ..Default::default()
+                }
+                .keybinds()
+                .custom_commands;
                 let mut config = crate::config::Config {
                     keys: self.local_keys.clone(),
                     ..Default::default()
@@ -282,6 +288,12 @@ impl ClientShellConfig {
                             }
                             crate::protocol::ClientShellCommandAction::Unknown => return None,
                         };
+                        let persistent = action_type == crate::config::CommandKeybindType::Popup
+                            && local_custom_commands.iter().any(|local| {
+                                local.action == crate::config::CustomCommandAction::Popup
+                                    && local.persistent
+                                    && local.bindings.labels() == command.binding_labels
+                            });
                         Some(crate::config::CommandKeybindConfig {
                             key: if command.binding_labels.len() == 1 {
                                 crate::config::BindingConfig::One(command.binding_labels[0].clone())
@@ -295,6 +307,7 @@ impl ClientShellConfig {
                             description: command.description.clone(),
                             width: None,
                             height: None,
+                            persistent,
                         })
                     })
                     .collect();
@@ -322,6 +335,7 @@ impl ClientShellConfig {
                         description: command.description.clone(),
                         width: None,
                         height: None,
+                        persistent: false,
                     });
             }
         }

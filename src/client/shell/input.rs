@@ -625,6 +625,17 @@ impl ClientShellState {
             return None;
         }
         if let Some(target) = self.popup_input_target() {
+            if let Some(binding) = crate::input::resolve_custom_command(
+                &self.config.keybinds.keybinds,
+                key,
+                crate::input::KeybindDispatch::Direct,
+            ) {
+                if binding.action == crate::config::CustomCommandAction::Popup && binding.persistent
+                {
+                    self.record_binding(crate::input::KeybindMatch::Command(binding), outcome);
+                    return None;
+                }
+            }
             return Some(target);
         }
         if self.popup_pending {

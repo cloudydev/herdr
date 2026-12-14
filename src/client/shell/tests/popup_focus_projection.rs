@@ -556,6 +556,7 @@ fn popup_command_blocks_underlying_input_until_surface_or_error() {
         description: None,
         width: None,
         height: None,
+        persistent: false,
     };
     let mut projection = snapshot();
     projection
@@ -609,6 +610,7 @@ fn popup_command_blocks_underlying_input_until_surface_or_error() {
         description: None,
         width: None,
         height: None,
+        persistent: false,
     };
     let mut invoke = ClientShellInput::default();
     state.record_binding(crate::input::KeybindMatch::Command(binding), &mut invoke);
@@ -1241,4 +1243,87 @@ fn retained_surface_patch_rejects_stale_base_without_mutating_surface() {
     });
     assert!(matches!(outcome, ClientPaneSurfacePatchOutcome::Rejected));
     assert_eq!(state.pane_surface, before);
+}
+
+#[test]
+fn persistent_popup_direct_key_toggles_and_clears_pending_on_close() {
+    let mut config = Config::default();
+    config
+        .keys
+        .command
+        .push(crate::config::CommandKeybindConfig {
+            key: crate::config::BindingConfig::one("ctrl+p"),
+            command: "scratchpad".into(),
+            action_type: crate::config::CommandKeybindType::Popup,
+            description: None,
+            width: None,
+            height: None,
+            persistent: true,
+        });
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    let binding = state.config.keybinds.keybinds.custom_commands[0].clone();
+    let mut projection = snapshot();
+    projection
+        .commands
+        .push(crate::protocol::ClientShellCommand {
+            command_id: "cmd_scratch".into(),
+            binding_label: binding.label.clone(),
+            binding_labels: binding.bindings.labels(),
+            action: crate::protocol::ClientShellCommandAction::Popup,
+            description: None,
+        });
+    state.set_snapshot(Box::new(projection));
+    state.set_pane_surface(surface_with_popup());
+    state.compose(106, 20).expect("popup frame");
+
+    let toggle = state.handle_raw_events(vec![RawInputEvent::Key(crate::input::TerminalKey::new(
+        crossterm::event::KeyCode::Char('p'),
+        crossterm::event::KeyModifiers::CONTROL,
+    ))]);
+    assert!(toggle.requests.is_empty());
+    assert!(matches!(
+        &toggle.actions[..],
+        [ClientShellAction::Endpoint { .. }]
+    ));
+    assert!(state.popup_pending);
+
+    state.set_pane_surface(surface());
+    assert!(state.popup_terminal_id.is_none());
+    assert!(!state.popup_pending);
+}
+
+#[test]
+fn blank_popup_frame_delays_reveal_until_content_or_deadline() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+
+    let mut blank_surface = surface();
+    let blank_buffer = Buffer::with_lines(["            ", "            ", "            "]);
+    blank_surface.popup = Some(Box::new(crate::protocol::ClientShellPopupSurface {
+        terminal_id: "terminal-cold".into(),
+        title: "cold".into(),
+        width: Some(crate::protocol::ClientShellPopupSize::Cells(12)),
+        height: Some(crate::protocol::ClientShellPopupSize::Cells(5)),
+        frame: FrameData::from_ratatui_buffer_with_hyperlinks(&blank_buffer, None, &[]),
+        mouse_reporting: false,
+        sgr_pixel_mouse: false,
+        pixel_width: 0,
+        pixel_height: 0,
+    }));
+    state.set_pane_surface(blank_surface.clone());
+    state.compose(106, 20).expect("blank popup suppressed");
+    assert!(state.hits.popup.is_none());
+
+    let deadline = state.popup_reveal.as_ref().expect("reveal state").deadline;
+    assert!(state.tick_popup_reveal(deadline));
+    state.compose(106, 20).expect("revealed after deadline");
+    assert!(state.hits.popup.is_some());
+
+    let mut content_surface = surface_with_popup();
+    content_surface.popup.as_mut().unwrap().terminal_id = "terminal-warm".into();
+    state.set_pane_surface(content_surface);
+    state
+        .compose(106, 20)
+        .expect("content popup revealed immediately");
+    assert!(state.hits.popup.is_some());
 }

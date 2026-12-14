@@ -13,15 +13,22 @@ pub(crate) struct PopupGeometry {
 }
 
 impl App {
-    pub(crate) fn close_popup_pane(&mut self) -> bool {
-        let Some(popup) = self.state.popup_pane.take() else {
-            return false;
-        };
-        self.state
-            .direct_attach_resize_locks
-            .remove(&popup.terminal_id);
-        self.state.terminals.remove(&popup.terminal_id);
-        self.shutdown_terminal_runtime(popup.terminal_id);
+    pub(crate) fn popup_terminal_area(&self) -> ratatui::layout::Rect {
+        if self.state.view.terminal_area.width >= 4 && self.state.view.terminal_area.height >= 4 {
+            self.state.view.terminal_area
+        } else {
+            let (cols, rows) = self.state.headless_size;
+            ratatui::layout::Rect::new(0, 0, cols, rows)
+        }
+    }
+
+    fn destroy_popup_resources(&mut self, terminal_id: &TerminalId) {
+        self.state.direct_attach_resize_locks.remove(terminal_id);
+        self.state.terminals.remove(terminal_id);
+        self.shutdown_terminal_runtime(terminal_id.clone());
+    }
+
+    fn finish_popup_close(&mut self) {
         self.state.mode = if self.state.active.is_some() {
             Mode::Terminal
         } else {
@@ -29,7 +36,104 @@ impl App {
         };
         self.render_dirty.request_generic();
         self.render_notify.notify_one();
+    }
+
+    pub(crate) fn close_popup_pane(&mut self) -> bool {
+        let Some(popup) = self.state.popup_pane.take() else {
+            return false;
+        };
+        if let Some(key) = popup.persistent_key {
+            if self.terminal_runtimes.get(&popup.terminal_id).is_some()
+                && self.state.terminals.contains_key(&popup.terminal_id)
+            {
+                self.state
+                    .direct_attach_resize_locks
+                    .remove(&popup.terminal_id);
+                if let Some(replaced) = self.state.hidden_popups.insert(
+                    key,
+                    crate::app::state::HiddenPopupPaneState {
+                        pane_id: popup.pane_id,
+                        terminal_id: popup.terminal_id,
+                        width: popup.width,
+                        height: popup.height,
+                    },
+                ) {
+                    self.destroy_popup_resources(&replaced.terminal_id);
+                }
+                self.finish_popup_close();
+                return true;
+            }
+        }
+        self.destroy_popup_resources(&popup.terminal_id);
+        self.finish_popup_close();
         true
+    }
+
+    pub(crate) fn destroy_popup_pane(&mut self) -> bool {
+        let Some(popup) = self.state.popup_pane.take() else {
+            return false;
+        };
+        self.destroy_popup_resources(&popup.terminal_id);
+        self.finish_popup_close();
+        true
+    }
+
+    pub(crate) fn destroy_hidden_popup_by_pane_id(&mut self, pane_id: PaneId) -> bool {
+        let Some(key) = self
+            .state
+            .hidden_popups
+            .iter()
+            .find_map(|(key, hidden)| (hidden.pane_id == pane_id).then(|| key.clone()))
+        else {
+            return false;
+        };
+        if let Some(hidden) = self.state.hidden_popups.remove(&key) {
+            self.destroy_popup_resources(&hidden.terminal_id);
+        }
+        true
+    }
+
+    pub(crate) fn reattach_persistent_popup(
+        &mut self,
+        key: &str,
+        geometry: PopupGeometry,
+    ) -> std::io::Result<bool> {
+        let Some(hidden) = self.state.hidden_popups.remove(key) else {
+            return Ok(false);
+        };
+        if !self.state.terminals.contains_key(&hidden.terminal_id)
+            || self.terminal_runtimes.get(&hidden.terminal_id).is_none()
+        {
+            self.destroy_popup_resources(&hidden.terminal_id);
+            return Ok(false);
+        }
+        let terminal_area = self.popup_terminal_area();
+        let Some(resolved_geometry) =
+            resolve_popup_geometry(geometry.width, geometry.height, terminal_area)
+        else {
+            self.state.hidden_popups.insert(key.to_string(), hidden);
+            return Err(std::io::Error::other("terminal area too small for popup"));
+        };
+        let cell = self.state.host_cell_size;
+        if let Some(runtime) = self.terminal_runtimes.get(&hidden.terminal_id) {
+            runtime.resize(
+                resolved_geometry.inner.height,
+                resolved_geometry.inner.width,
+                cell.width_px,
+                cell.height_px,
+            );
+        }
+        self.state.popup_pane = Some(crate::app::state::PopupPaneState {
+            pane_id: hidden.pane_id,
+            terminal_id: hidden.terminal_id,
+            width: geometry.width,
+            height: geometry.height,
+            persistent_key: Some(key.to_string()),
+        });
+        self.state.mode = Mode::Terminal;
+        self.render_dirty.request_generic();
+        self.render_notify.notify_one();
+        Ok(true)
     }
 
     pub(crate) fn spawn_popup_shell_command(
@@ -137,14 +241,7 @@ impl App {
         let pane_id = PaneId::alloc();
         let terminal_id = TerminalId::alloc();
         let launch_env = PaneLaunchEnv::from_extra(extra_env).without_pane_identity();
-        let terminal_area = if self.state.view.terminal_area.width >= 4
-            && self.state.view.terminal_area.height >= 4
-        {
-            self.state.view.terminal_area
-        } else {
-            let (cols, rows) = self.state.headless_size;
-            ratatui::layout::Rect::new(0, 0, cols, rows)
-        };
+        let terminal_area = self.popup_terminal_area();
         let Some(resolved_geometry) =
             resolve_popup_geometry(geometry.width, geometry.height, terminal_area)
         else {
@@ -164,6 +261,7 @@ impl App {
             terminal_id,
             width: geometry.width,
             height: geometry.height,
+            persistent_key: None,
         });
         self.state.mode = Mode::Terminal;
         Ok(())
@@ -188,6 +286,7 @@ impl App {
             terminal_id: terminal_id.clone(),
             width: None,
             height: None,
+            persistent_key: None,
         });
         (pane_id, terminal_id)
     }
@@ -219,6 +318,7 @@ mod tests {
             terminal_id,
             width: None,
             height: None,
+            persistent_key: None,
         });
         app
     }
@@ -287,5 +387,76 @@ mod tests {
         let response = app.handle_api_request(close());
         let response: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
         assert_eq!(response.error.code, "popup_not_open");
+    }
+
+    #[tokio::test]
+    async fn persistent_popup_hides_reattaches_toggles_and_cleans_up_on_exit() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![crate::workspace::Workspace::test_new("scratch")];
+        app.state.ensure_test_terminals();
+        app.state.active = Some(0);
+        app.state.selected = 0;
+
+        let runtime = TerminalRuntime::test_with_screen_bytes(80, 24, b"scratch");
+        let (pane_id, terminal_id) = app.install_test_popup_runtime(runtime);
+        app.state.popup_pane.as_mut().unwrap().persistent_key = Some("scratchpad".into());
+
+        assert!(app.close_popup_pane());
+        assert!(app.state.popup_pane.is_none());
+        assert!(app.state.hidden_popups.contains_key("scratchpad"));
+        assert!(app.state.terminals.contains_key(&terminal_id));
+        assert!(app.terminal_runtimes.get(&terminal_id).is_some());
+        app.state.assert_invariants_for_test();
+
+        let binding = crate::config::CustomCommandKeybind {
+            bindings: crate::config::ActionKeybinds::direct("cmd+p"),
+            label: "cmd+p".into(),
+            command: "scratchpad".into(),
+            action: crate::config::CustomCommandAction::Popup,
+            description: None,
+            width: Some(PopupSize::Percent(80)),
+            height: Some(PopupSize::Percent(80)),
+            persistent: true,
+        };
+        app.spawn_custom_popup_command(&binding).unwrap();
+        assert!(app.state.hidden_popups.is_empty());
+        let reattached = app.state.popup_pane.as_ref().unwrap();
+        assert_eq!(reattached.terminal_id, terminal_id);
+        assert_eq!(reattached.pane_id, pane_id);
+        assert_eq!(reattached.persistent_key.as_deref(), Some("scratchpad"));
+        app.state.assert_invariants_for_test();
+
+        app.spawn_custom_popup_command(&binding).unwrap();
+        assert!(app.state.popup_pane.is_none());
+        assert!(app.state.hidden_popups.contains_key("scratchpad"));
+        assert!(app.terminal_runtimes.get(&terminal_id).is_some());
+
+        app.handle_internal_event(crate::events::AppEvent::PaneDied {
+            pane_id,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+        assert!(app.state.hidden_popups.is_empty());
+        assert!(!app.state.terminals.contains_key(&terminal_id));
+        assert!(app.terminal_runtimes.get(&terminal_id).is_none());
+        app.state.assert_invariants_for_test();
+
+        let runtime2 = TerminalRuntime::test_with_screen_bytes(80, 24, b"scratch2");
+        let (pane_id2, terminal_id2) = app.install_test_popup_runtime(runtime2);
+        app.state.popup_pane.as_mut().unwrap().persistent_key = Some("scratchpad".into());
+        app.handle_internal_event(crate::events::AppEvent::PaneDied {
+            pane_id: pane_id2,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+        assert!(app.state.popup_pane.is_none());
+        assert!(app.state.hidden_popups.is_empty());
+        assert!(!app.state.terminals.contains_key(&terminal_id2));
+        assert!(app.terminal_runtimes.get(&terminal_id2).is_none());
     }
 }
