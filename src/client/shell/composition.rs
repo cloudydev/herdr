@@ -568,13 +568,15 @@ impl ClientShellState {
                 {
                     occlusion.start_popup(geometry.outer);
                     let mut composed = frame.to_ratatui_buffer()?;
-                    let block = ratatui::widgets::Block::default()
+                    let mut block = ratatui::widgets::Block::default()
                         .borders(ratatui::widgets::Borders::ALL)
                         .border_style(
                             ratatui::style::Style::default().fg(self.config.palette.accent),
                         )
-                        .title(popup.title.clone())
                         .style(ratatui::style::Style::default().bg(self.config.palette.panel_bg));
+                    if !popup.title.is_empty() {
+                        block = block.title(popup.title.clone());
+                    }
                     ratatui::widgets::Widget::render(
                         ratatui::widgets::Clear,
                         geometry.outer,
