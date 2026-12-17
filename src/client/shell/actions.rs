@@ -990,6 +990,17 @@ impl ClientShellState {
                     tab_id: tabs[next].tab_id.clone(),
                 }))
             }
+            KeybindAction::LastTab => {
+                let tab_id = self.previous_tab_id.as_ref()?;
+                if Some(tab_id) == focused_tab.as_ref()
+                    || !snapshot.tabs.iter().any(|tab| &tab.tab_id == tab_id)
+                {
+                    return None;
+                }
+                Some(Method::TabFocus(TabTarget {
+                    tab_id: tab_id.clone(),
+                }))
+            }
             KeybindAction::MoveTabPrevious | KeybindAction::MoveTabNext => {
                 let tabs = snapshot
                     .tabs

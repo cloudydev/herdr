@@ -650,6 +650,68 @@ fn pane_cycle_last_and_agent_actions_resolve_to_stable_pane_ids() {
 }
 
 #[test]
+fn last_tab_keybind_skips_pane_moves_within_a_tab() {
+    let mut base = snapshot();
+    let mut sibling = base.panes[0].clone();
+    sibling.pane_id = "pane_2".into();
+    sibling.focused = false;
+    let mut other_tab = base.tabs[0].clone();
+    other_tab.tab_id = "tab_2".into();
+    other_tab.number = 2;
+    other_tab.focused = false;
+    let mut other_pane = base.panes[0].clone();
+    other_pane.pane_id = "pane_3".into();
+    other_pane.tab_id = "tab_2".into();
+    other_pane.focused = false;
+    base.panes.extend([sibling, other_pane]);
+    base.tabs.push(other_tab);
+
+    let focus = |revision: u64, tab_id: &str, pane_id: &str| {
+        let mut next = base.clone();
+        next.revision = revision;
+        next.focused_tab_id = Some(tab_id.into());
+        next.focused_pane_id = Some(pane_id.into());
+        for tab in &mut next.tabs {
+            tab.focused = tab.tab_id == tab_id;
+        }
+        for pane in &mut next.panes {
+            pane.focused = pane.pane_id == pane_id;
+        }
+        Box::new(next)
+    };
+    let press = |state: &mut ClientShellState, action: crate::input::KeybindAction| {
+        let mut input = ClientShellInput::default();
+        state.record_binding(crate::input::KeybindMatch::Action(action), &mut input);
+        match &input.actions[..] {
+            [ClientShellAction::Endpoint { request, .. }] => Some(request.method.clone()),
+            _ => None,
+        }
+    };
+
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(focus(1, "tab_1", "pane_1"));
+    assert!(press(&mut state, crate::input::KeybindAction::LastTab).is_none());
+
+    state.set_snapshot(focus(2, "tab_2", "pane_3"));
+    state.set_snapshot(focus(3, "tab_1", "pane_1"));
+    state.set_snapshot(focus(4, "tab_1", "pane_2"));
+    assert!(matches!(
+        press(&mut state, crate::input::KeybindAction::LastPane),
+        Some(crate::api::schema::Method::PaneFocus(target)) if target.pane_id == "pane_1"
+    ));
+    assert!(matches!(
+        press(&mut state, crate::input::KeybindAction::LastTab),
+        Some(crate::api::schema::Method::TabFocus(target)) if target.tab_id == "tab_2"
+    ));
+
+    let mut closed = focus(5, "tab_1", "pane_2");
+    closed.tabs.retain(|tab| tab.tab_id != "tab_2");
+    closed.panes.retain(|pane| pane.tab_id != "tab_2");
+    state.set_snapshot(closed);
+    assert!(press(&mut state, crate::input::KeybindAction::LastTab).is_none());
+}
+
+#[test]
 fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
     let mut projected = snapshot();
     let mut second_pane = projected.panes[0].clone();
