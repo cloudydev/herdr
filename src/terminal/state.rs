@@ -3089,124 +3089,173 @@ mod tests {
 
     #[test]
     fn session_identity_claims_leave_state_to_detection() {
-        for (source, label, agent, start_source, replacement_source) in [
-            (
-                "herdr:hermes",
-                "hermes",
-                Agent::Hermes,
-                Some("startup"),
-                Some("resume"),
-            ),
-            (
-                "herdr:antigravity_cli",
-                "agy",
-                Agent::Antigravity,
-                None,
-                None,
-            ),
-        ] {
-            let mut terminal = test_terminal();
-            terminal.set_detected_state(Some(agent), AgentState::Idle);
-            let first_ref =
-                crate::agent_resume::AgentSessionRef::id(format!("{label}-root")).unwrap();
-            let first = terminal.set_agent_session_ref_for_session_start(
-                source.into(),
-                label.into(),
-                Some(first_ref.clone()),
-                Some(10),
-                start_source.map(str::to_string),
-            );
+        let (source, label, agent, start_source, replacement_source) = (
+            "herdr:hermes",
+            "hermes",
+            Agent::Hermes,
+            Some("startup"),
+            Some("resume"),
+        );
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(agent), AgentState::Idle);
+        let first_ref = crate::agent_resume::AgentSessionRef::id(format!("{label}-root")).unwrap();
+        let first = terminal.set_agent_session_ref_for_session_start(
+            source.into(),
+            label.into(),
+            Some(first_ref.clone()),
+            Some(10),
+            start_source.map(str::to_string),
+        );
 
-            assert!(first.is_some(), "{label} should accept its session");
-            assert!(terminal.hook_authority.is_none());
-            assert_eq!(terminal.state, AgentState::Idle);
-            assert_eq!(
-                terminal
-                    .persisted_agent_session
-                    .as_ref()
-                    .map(|session| &session.session_ref),
-                Some(&first_ref)
-            );
+        assert!(first.is_some(), "{label} should accept its session");
+        assert!(terminal.hook_authority.is_none());
+        assert_eq!(terminal.state, AgentState::Idle);
+        assert_eq!(
+            terminal
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| &session.session_ref),
+            Some(&first_ref)
+        );
 
-            terminal.set_detected_state(Some(agent), AgentState::Working);
-            let replacement_ref =
-                crate::agent_resume::AgentSessionRef::id(format!("{label}-replacement")).unwrap();
-            let replacement = terminal.set_agent_session_ref_for_session_start(
-                source.into(),
-                label.into(),
-                Some(replacement_ref.clone()),
-                Some(11),
-                start_source.map(str::to_string),
-            );
+        terminal.set_detected_state(Some(agent), AgentState::Working);
+        let replacement_ref =
+            crate::agent_resume::AgentSessionRef::id(format!("{label}-replacement")).unwrap();
+        let replacement = terminal.set_agent_session_ref_for_session_start(
+            source.into(),
+            label.into(),
+            Some(replacement_ref.clone()),
+            Some(11),
+            start_source.map(str::to_string),
+        );
 
-            assert!(
-                replacement.is_some_and(|mutation| mutation.session_ref_changed),
-                "{label} should replace its detected session"
-            );
-            assert!(terminal.hook_authority.is_none());
-            assert_eq!(terminal.state, AgentState::Working);
-            assert_eq!(
-                terminal
-                    .persisted_agent_session
-                    .as_ref()
-                    .map(|session| &session.session_ref),
-                Some(&replacement_ref)
-            );
+        assert!(
+            replacement.is_some_and(|mutation| mutation.session_ref_changed),
+            "{label} should replace its detected session"
+        );
+        assert!(terminal.hook_authority.is_none());
+        assert_eq!(terminal.state, AgentState::Working);
+        assert_eq!(
+            terminal
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| &session.session_ref),
+            Some(&replacement_ref)
+        );
 
-            let legacy_state = terminal.set_hook_authority_with_session_ref(
-                source.into(),
-                label.into(),
-                AgentState::Blocked,
-                None,
-                Some(replacement_ref.clone()),
-                Some(12),
-            );
-            assert!(legacy_state.is_none());
-            assert!(terminal.hook_authority.is_none());
-            assert_eq!(terminal.state, AgentState::Working);
+        let legacy_state = terminal.set_hook_authority_with_session_ref(
+            source.into(),
+            label.into(),
+            AgentState::Blocked,
+            None,
+            Some(replacement_ref.clone()),
+            Some(12),
+        );
+        assert!(legacy_state.is_none());
+        assert!(terminal.hook_authority.is_none());
+        assert_eq!(terminal.state, AgentState::Working);
 
-            terminal.set_detected_state(None, AgentState::Unknown);
-            let background_ref =
-                crate::agent_resume::AgentSessionRef::id(format!("{label}-background")).unwrap();
-            let background_replacement = terminal.set_agent_session_ref_for_session_start(
-                source.into(),
-                label.into(),
-                Some(background_ref.clone()),
-                Some(13),
-                replacement_source.map(str::to_string),
-            );
-            assert!(
-                background_replacement.is_none(),
-                "{label} should reject a background replacement"
-            );
-            assert_eq!(
-                terminal
-                    .persisted_agent_session
-                    .as_ref()
-                    .map(|session| &session.session_ref),
-                Some(&replacement_ref)
-            );
+        terminal.set_detected_state(None, AgentState::Unknown);
+        let background_ref =
+            crate::agent_resume::AgentSessionRef::id(format!("{label}-background")).unwrap();
+        let background_replacement = terminal.set_agent_session_ref_for_session_start(
+            source.into(),
+            label.into(),
+            Some(background_ref.clone()),
+            Some(13),
+            replacement_source.map(str::to_string),
+        );
+        assert!(
+            background_replacement.is_none(),
+            "{label} should reject a background replacement"
+        );
+        assert_eq!(
+            terminal
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| &session.session_ref),
+            Some(&replacement_ref)
+        );
 
-            terminal.set_detected_state(Some(agent), AgentState::Idle);
-            let retried_replacement = terminal.set_agent_session_ref_for_session_start(
-                source.into(),
-                label.into(),
-                Some(background_ref.clone()),
-                Some(14),
-                replacement_source.map(str::to_string),
-            );
-            assert!(
-                retried_replacement.is_some_and(|mutation| mutation.session_ref_changed),
-                "{label} should replace the session once detected"
-            );
-            assert_eq!(
-                terminal
-                    .persisted_agent_session
-                    .as_ref()
-                    .map(|session| &session.session_ref),
-                Some(&background_ref)
-            );
-        }
+        terminal.set_detected_state(Some(agent), AgentState::Idle);
+        let retried_replacement = terminal.set_agent_session_ref_for_session_start(
+            source.into(),
+            label.into(),
+            Some(background_ref.clone()),
+            Some(14),
+            replacement_source.map(str::to_string),
+        );
+        assert!(
+            retried_replacement.is_some_and(|mutation| mutation.session_ref_changed),
+            "{label} should replace the session once detected"
+        );
+        assert_eq!(
+            terminal
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| &session.session_ref),
+            Some(&background_ref)
+        );
+    }
+
+    #[test]
+    fn antigravity_cli_hook_authority_reports_state_and_session_ref() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Antigravity), AgentState::Working);
+        let session_ref = crate::agent_resume::AgentSessionRef::id("agy-conv-1").unwrap();
+
+        let idle_report = terminal.set_hook_authority_with_session_ref(
+            "herdr:antigravity_cli".into(),
+            "agy".into(),
+            AgentState::Idle,
+            None,
+            Some(session_ref.clone()),
+            Some(10),
+        );
+        assert!(idle_report.is_some());
+        assert_eq!(terminal.state, AgentState::Idle);
+        assert_eq!(
+            terminal
+                .hook_authority
+                .as_ref()
+                .and_then(|authority| authority.session_ref.as_ref()),
+            Some(&session_ref)
+        );
+
+        let working_report = terminal.set_hook_authority_with_session_ref(
+            "herdr:antigravity_cli".into(),
+            "agy".into(),
+            AgentState::Working,
+            None,
+            Some(session_ref.clone()),
+            Some(11),
+        );
+        assert!(working_report.is_some());
+        assert_eq!(terminal.state, AgentState::Working);
+
+        let cleared =
+            terminal.clear_hook_authority_with_mutation(Some("herdr:antigravity_cli"), Some(12));
+        assert!(cleared.is_some());
+        assert!(terminal.hook_authority.is_none());
+
+        let next_ref = crate::agent_resume::AgentSessionRef::id("agy-conv-2").unwrap();
+        let switched = terminal.set_hook_authority_with_session_ref(
+            "herdr:antigravity_cli".into(),
+            "agy".into(),
+            AgentState::Idle,
+            None,
+            Some(next_ref.clone()),
+            Some(13),
+        );
+        assert!(switched.is_some());
+        assert_eq!(terminal.state, AgentState::Idle);
+        assert_eq!(
+            terminal
+                .hook_authority
+                .as_ref()
+                .and_then(|authority| authority.session_ref.as_ref()),
+            Some(&next_ref)
+        );
     }
 
     #[test]
