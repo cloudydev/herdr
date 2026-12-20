@@ -632,6 +632,12 @@
           "description": "Cycle through agents awaiting attention (blocked or unread done). Unset by default."
         },
         {
+          "key": "keys.recent_agent",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Cycle through recently visited agents in MRU order. Unset by default."
+        },
+        {
           "key": "keys.focus_agent",
           "type": "keybinding",
           "default": "unset",

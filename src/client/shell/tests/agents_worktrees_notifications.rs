@@ -1839,3 +1839,175 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     assert!(state.visible_notification.is_none());
     assert_eq!(state.pending_notifications.len(), 1);
 }
+
+#[test]
+fn recent_agent_cycles_mru_without_ping_pong_and_commits_on_input() {
+    let mut config = Config::default();
+    config.keys.recent_agent = crate::config::BindingConfig::one("alt+u");
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+
+    let make_agent = |pane_id: &str, focused: bool| ClientShellAgent {
+        pane_id: pane_id.into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: Some(pane_id.into()),
+        display_agent: None,
+        agent: Some("pi".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Idle,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused,
+    };
+
+    let make_snapshot = |boot_id: &str, rev: u64, focused: &str, pane_ids: &[&str]| {
+        let mut snap = snapshot();
+        snap.boot_id = boot_id.into();
+        snap.revision = rev;
+        snap.focused_pane_id = Some(focused.into());
+        snap.agents = pane_ids
+            .iter()
+            .map(|id| make_agent(id, *id == focused))
+            .collect();
+        snap
+    };
+
+    let focus_target = |outcome: &ClientShellInput| -> Option<String> {
+        outcome.actions.iter().find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::PaneFocus(target) => Some(target.pane_id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+
+    let all = &["pane_1", "pane_2", "pane_3"];
+    state.set_snapshot(Box::new(make_snapshot("boot-1", 1, "pane_1", all)));
+    state.set_snapshot(Box::new(make_snapshot("boot-1", 2, "pane_2", all)));
+    state.set_snapshot(Box::new(make_snapshot("boot-1", 3, "pane_3", all)));
+
+    let mut out = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::RecentAgent),
+        &mut out,
+    );
+    assert_eq!(focus_target(&out).as_deref(), Some("pane_2"));
+    state.set_snapshot(Box::new(make_snapshot("boot-1", 4, "pane_2", all)));
+
+    let mut out = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::RecentAgent),
+        &mut out,
+    );
+    assert_eq!(focus_target(&out).as_deref(), Some("pane_1"));
+    state.set_snapshot(Box::new(make_snapshot("boot-1", 5, "pane_1", all)));
+
+    let mut out = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::RecentAgent),
+        &mut out,
+    );
+    assert_eq!(focus_target(&out).as_deref(), Some("pane_3"));
+    state.set_snapshot(Box::new(make_snapshot("boot-1", 6, "pane_3", all)));
+
+    let mut out = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::RecentAgent),
+        &mut out,
+    );
+    assert_eq!(focus_target(&out).as_deref(), Some("pane_2"));
+    state.set_snapshot(Box::new(make_snapshot("boot-1", 7, "pane_2", all)));
+
+    let _ = state.handle_raw_events(vec![RawInputEvent::Key(
+        crate::input::TerminalKey::new(KeyCode::Char('a'), KeyModifiers::empty())
+            .with_vt_bytes(b"a".to_vec()),
+    )]);
+    assert!(state.recent_agent_cycle.is_none());
+
+    state.set_snapshot(Box::new(make_snapshot("boot-2", 1, "pane_2", all)));
+    let mut out = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::RecentAgent),
+        &mut out,
+    );
+    assert_eq!(focus_target(&out).as_deref(), Some("pane_3"));
+}
+
+#[test]
+fn recent_agent_from_shell_pane_jumps_to_head_and_skips_closed_agents() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+
+    let make_agent = |pane_id: &str, focused: bool| ClientShellAgent {
+        pane_id: pane_id.into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: Some(pane_id.into()),
+        display_agent: None,
+        agent: Some("pi".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Idle,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused,
+    };
+
+    let make_snapshot = |rev: u64, focused: &str, agent_ids: &[&str]| {
+        let mut snap = snapshot();
+        snap.boot_id = "boot-1".into();
+        snap.revision = rev;
+        snap.focused_pane_id = Some(focused.into());
+        snap.agents = agent_ids
+            .iter()
+            .map(|id| make_agent(id, *id == focused))
+            .collect();
+        snap
+    };
+
+    let focus_target = |outcome: &ClientShellInput| -> Option<String> {
+        outcome.actions.iter().find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::PaneFocus(target) => Some(target.pane_id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+
+    state.set_snapshot(Box::new(make_snapshot(1, "pane_1", &["pane_1", "pane_2"])));
+    state.set_snapshot(Box::new(make_snapshot(2, "pane_2", &["pane_1", "pane_2"])));
+    state.set_snapshot(Box::new(make_snapshot(
+        3,
+        "pane_shell",
+        &["pane_1", "pane_2"],
+    )));
+
+    let mut out = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::RecentAgent),
+        &mut out,
+    );
+    assert_eq!(focus_target(&out).as_deref(), Some("pane_2"));
+    state.set_snapshot(Box::new(make_snapshot(4, "pane_2", &["pane_1", "pane_2"])));
+
+    state.set_snapshot(Box::new(make_snapshot(5, "pane_2", &["pane_2"])));
+    let mut out = ClientShellInput::default();
+    state.record_binding(
+        crate::input::KeybindMatch::Action(crate::input::KeybindAction::RecentAgent),
+        &mut out,
+    );
+    assert_eq!(focus_target(&out), None);
+    assert_eq!(
+        state
+            .copy_feedback
+            .as_ref()
+            .map(|feedback| feedback.message.as_str()),
+        Some("no other recent agents")
+    );
+}

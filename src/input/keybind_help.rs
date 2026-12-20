@@ -153,6 +153,7 @@ pub(crate) fn keybind_help_groups(
                     binding_label(&keybinds.next_attention),
                     "next pending agent",
                 ),
+                entry(binding_label(&keybinds.recent_agent), "cycle recent agents"),
                 entry(indexed_label(&keybinds.focus_agent), "focus agent 1-9"),
                 entry(binding_label(&keybinds.new_tab), "new tab"),
                 entry(binding_label(&keybinds.rename_tab), "rename tab"),

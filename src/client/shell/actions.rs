@@ -6,6 +6,12 @@ impl ClientShellState {
         binding: crate::input::KeybindMatch,
         outcome: &mut ClientShellInput,
     ) {
+        if !matches!(
+            binding,
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::RecentAgent)
+        ) {
+            self.commit_recent_agent_cycle();
+        }
         match binding {
             crate::input::KeybindMatch::Action(crate::input::KeybindAction::Detach) => {
                 outcome.detach = true;
@@ -167,6 +173,10 @@ impl ClientShellState {
                     if self.enter_copy_mode(outcome) {
                         outcome.repaint = true;
                     }
+                    return;
+                }
+                if action == crate::input::KeybindAction::RecentAgent {
+                    self.cycle_recent_agent(outcome);
                     return;
                 }
                 if self.handle_endpoint_navigation(action, outcome) {
@@ -1177,6 +1187,158 @@ impl ClientShellState {
                 amount: None,
             })),
             _ => None,
+        }
+    }
+
+    pub(super) fn record_recent_agent(&mut self, endpoint_id: ClientEndpointId, pane_id: String) {
+        self.recent_agents
+            .retain(|entry| !(entry.endpoint_id == endpoint_id && entry.pane_id == pane_id));
+        self.recent_agents.insert(
+            0,
+            RecentAgentEntry {
+                endpoint_id,
+                pane_id,
+            },
+        );
+        self.recent_agents.truncate(MAX_RECENT_AGENTS);
+    }
+
+    pub(super) fn commit_recent_agent_cycle(&mut self) {
+        let Some(cycle) = self.recent_agent_cycle.take() else {
+            return;
+        };
+        if let Some(entry) = cycle.order.get(cycle.index) {
+            if self.recent_agent_is_live(entry) {
+                self.record_recent_agent(entry.endpoint_id.clone(), entry.pane_id.clone());
+            }
+        }
+    }
+
+    pub(super) fn recent_agent_is_live(&self, entry: &RecentAgentEntry) -> bool {
+        if entry.endpoint_id == self.active_endpoint_id {
+            return self.snapshot.as_deref().is_some_and(|snapshot| {
+                snapshot
+                    .agents
+                    .iter()
+                    .any(|agent| agent.pane_id == entry.pane_id)
+            });
+        }
+        self.endpoints.iter().any(|endpoint| {
+            endpoint.endpoint_id == entry.endpoint_id
+                && endpoint.status == ClientEndpointStatus::Online
+                && endpoint.snapshot.as_deref().is_some_and(|snapshot| {
+                    snapshot
+                        .agents
+                        .iter()
+                        .any(|agent| agent.pane_id == entry.pane_id)
+                })
+        })
+    }
+
+    pub(super) fn cycle_recent_agent(&mut self, outcome: &mut ClientShellInput) {
+        let focused_entry = self
+            .snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.focused_pane_id.as_deref())
+            .map(|pane_id| RecentAgentEntry {
+                endpoint_id: self.active_endpoint_id.clone(),
+                pane_id: pane_id.to_owned(),
+            });
+
+        let (target, same_endpoint) = if let Some(mut cycle) = self.recent_agent_cycle.take() {
+            let current = cycle.order.get(cycle.index).cloned();
+            let live_order: Vec<RecentAgentEntry> = cycle
+                .order
+                .into_iter()
+                .filter(|entry| self.recent_agent_is_live(entry))
+                .collect();
+            if live_order.is_empty() {
+                self.show_status_feedback("no recent agents", std::time::Instant::now());
+                outcome.repaint = true;
+                return;
+            }
+            if live_order.len() == 1 && focused_entry.as_ref() == live_order.first() {
+                self.show_status_feedback("no other recent agents", std::time::Instant::now());
+                outcome.repaint = true;
+                return;
+            }
+            let next_index = current
+                .as_ref()
+                .and_then(|cur| live_order.iter().position(|entry| entry == cur))
+                .map_or(0, |pos| (pos + 1) % live_order.len());
+            let target = live_order[next_index].clone();
+            let same_endpoint = target.endpoint_id == self.active_endpoint_id;
+            cycle.order = live_order;
+            cycle.index = next_index;
+            cycle.pending_endpoint_switch = !same_endpoint;
+            self.recent_agent_cycle = Some(cycle);
+            (target, same_endpoint)
+        } else {
+            let live_order: Vec<RecentAgentEntry> = self
+                .recent_agents
+                .iter()
+                .filter(|entry| self.recent_agent_is_live(entry))
+                .cloned()
+                .collect();
+            if live_order.is_empty() {
+                self.show_status_feedback("no recent agents", std::time::Instant::now());
+                outcome.repaint = true;
+                return;
+            }
+            if live_order.len() == 1 && focused_entry.as_ref() == live_order.first() {
+                self.show_status_feedback("no other recent agents", std::time::Instant::now());
+                outcome.repaint = true;
+                return;
+            }
+            let start_index = if focused_entry.as_ref() == live_order.first() {
+                1 % live_order.len()
+            } else {
+                0
+            };
+            let target = live_order[start_index].clone();
+            let same_endpoint = target.endpoint_id == self.active_endpoint_id;
+            self.recent_agent_cycle = Some(RecentAgentCycle {
+                order: live_order,
+                index: start_index,
+                pending_endpoint_switch: !same_endpoint,
+            });
+            (target, same_endpoint)
+        };
+
+        if self.focus_or_activate(
+            target.endpoint_id.clone(),
+            ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
+            outcome,
+        ) {
+            if same_endpoint {
+                if self.multi_endpoint_active() {
+                    self.reveal_endpoint_agent(
+                        &target.endpoint_id,
+                        &target.pane_id,
+                        self.hits.agent_body.height,
+                    );
+                } else if let Some(snapshot) = self.snapshot.as_deref() {
+                    if !self
+                        .hits
+                        .agents
+                        .iter()
+                        .any(|(_, visible_pane_id)| visible_pane_id == &target.pane_id)
+                    {
+                        if let Some(sidebar_idx) = super::agent_sidebar::ordered_agent_pane_ids(
+                            snapshot,
+                            self.config.agent_panel_sort,
+                        )
+                        .iter()
+                        .position(|id| id == &target.pane_id)
+                        {
+                            self.agent_scroll = sidebar_idx.min(self.hits.agent_max_scroll);
+                        }
+                    }
+                }
+            } else {
+                self.pending_agent_reveal = Some((target.endpoint_id, target.pane_id));
+            }
+            outcome.repaint = true;
         }
     }
 }

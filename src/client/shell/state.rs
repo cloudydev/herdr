@@ -4,6 +4,20 @@ pub(super) const MIN_TAB_WIDTH: u16 = 8;
 pub(super) const NEW_TAB_WIDTH: u16 = 3;
 pub(super) const WORKSPACE_HEADER_ROWS: u16 = 2;
 const ENDPOINT_ERROR_TIMEOUT_SECS: u64 = 5;
+pub(super) const MAX_RECENT_AGENTS: usize = 20;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RecentAgentEntry {
+    pub(super) endpoint_id: ClientEndpointId,
+    pub(super) pane_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RecentAgentCycle {
+    pub(super) order: Vec<RecentAgentEntry>,
+    pub(super) index: usize,
+    pub(super) pending_endpoint_switch: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientShellKeybindingSource {
@@ -915,6 +929,8 @@ pub(crate) struct ClientShellState {
     pub(super) overlay: Option<ClientShellOverlay>,
     pub(super) previous_pane_id: Option<String>,
     pub(super) previous_tab_id: Option<String>,
+    pub(super) recent_agents: Vec<RecentAgentEntry>,
+    pub(super) recent_agent_cycle: Option<RecentAgentCycle>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
     pub(super) url_click_consumes_until_up: bool,
@@ -1091,6 +1107,8 @@ impl ClientShellState {
             overlay,
             previous_pane_id: None,
             previous_tab_id: None,
+            recent_agents: Vec::new(),
+            recent_agent_cycle: None,
             pane_mouse_gesture: None,
             link_hover: None,
             url_click_consumes_until_up: false,
@@ -1393,6 +1411,15 @@ impl ClientShellState {
         {
             self.hits = ShellHitMap::default();
         }
+        let previous_focused = (!boot_changed)
+            .then(|| {
+                self.snapshot
+                    .as_deref()
+                    .and_then(|current| current.focused_pane_id.clone())
+            })
+            .flatten();
+        let next_focused = snapshot.focused_pane_id.clone();
+        let focused_changed = boot_changed || previous_focused != next_focused;
         if boot_changed {
             // A reboot must not turn Enter on a stale preview into focus on a reused ID.
             let preview = (self.mode == ClientShellMode::Navigate)
@@ -1412,6 +1439,41 @@ impl ClientShellState {
                 snapshot.focused_tab_id.as_deref(),
             ) {
                 self.previous_tab_id = Some(tab_id);
+            }
+        }
+        if focused_changed {
+            let mut keep_cycle = false;
+            if let Some(cycle) = self.recent_agent_cycle.as_mut() {
+                if let Some(target) = cycle.order.get(cycle.index) {
+                    let matched_target = target.endpoint_id == self.active_endpoint_id
+                        && (Some(target.pane_id.as_str()) == next_focused.as_deref()
+                            || (boot_changed && cycle.pending_endpoint_switch));
+                    if matched_target {
+                        cycle.pending_endpoint_switch = false;
+                        keep_cycle = true;
+                    }
+                }
+            }
+            if !keep_cycle {
+                self.recent_agent_cycle = None;
+                if let Some(pane_id) = next_focused.as_deref() {
+                    if snapshot.agents.iter().any(|agent| agent.pane_id == pane_id) {
+                        self.record_recent_agent(
+                            self.active_endpoint_id.clone(),
+                            pane_id.to_owned(),
+                        );
+                    }
+                }
+            }
+        } else if self.recent_agent_cycle.is_none() {
+            if let Some(pane_id) = next_focused.as_deref() {
+                if snapshot.agents.iter().any(|agent| agent.pane_id == pane_id)
+                    && !self.recent_agents.iter().any(|entry| {
+                        entry.endpoint_id == self.active_endpoint_id && entry.pane_id == pane_id
+                    })
+                {
+                    self.record_recent_agent(self.active_endpoint_id.clone(), pane_id.to_owned());
+                }
             }
         }
         if snapshot_keybindings_changed {
