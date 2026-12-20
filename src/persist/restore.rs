@@ -581,6 +581,10 @@ fn restore_tab(
         let imported_runtime = old_pane_id.and_then(|old_id| imported_panes.remove(&old_id));
         let was_imported = imported_runtime.is_some();
         #[cfg(unix)]
+        let handoff_terminal_title = imported_runtime
+            .as_ref()
+            .and_then(|imported| imported.state.terminal_title.clone());
+        #[cfg(unix)]
         let handoff_agent_state = imported_runtime
             .as_ref()
             .and_then(|imported| imported.state.agent_state.clone());
@@ -726,8 +730,16 @@ fn restore_tab(
                         std::time::Instant::now(),
                     );
                 }
+                let mut pane_state = PaneState::new(terminal_id.clone());
+                #[cfg(unix)]
+                if let Some(title) = handoff_terminal_title {
+                    let _ = terminal.set_terminal_title(Some(title));
+                }
                 #[cfg(unix)]
                 if let Some(agent_state) = handoff_agent_state {
+                    if let Some(seen) = agent_state.pane_seen() {
+                        pane_state.seen = seen;
+                    }
                     terminal.restore_handoff_agent_state(agent_state);
                 }
                 #[cfg(unix)]
@@ -735,7 +747,7 @@ fn restore_tab(
                     terminal.restore_handoff_program_status(program_status);
                 }
                 runtime.sync_detection_authority(&terminal);
-                panes.insert(*id, PaneState::new(terminal_id.clone()));
+                panes.insert(*id, pane_state);
                 terminal_runtimes.insert(terminal_id, runtime);
                 terminals.push(terminal);
             }
@@ -2001,7 +2013,7 @@ mod tests {
                 .pause_handoff_reader(std::time::Duration::from_secs(2))
                 .unwrap();
             let mut state = runtime.handoff_runtime_state(pane_id.raw());
-            state.agent_state = terminals.values().next().unwrap().handoff_agent_state();
+            state.agent_state = terminals.values().next().unwrap().handoff_agent_state(true);
             let state = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
             let mut imports = HashMap::from([(
                 pane_id.raw(),
@@ -2051,6 +2063,108 @@ mod tests {
                 state_before_handoff == AgentState::Blocked
             );
         }
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn live_handoff_preserves_unseen_tokens_title_and_hook_authority() {
+        let (snapshot, _) = snapshot_with_saved_pane_history();
+        let (events, _events_rx) = mpsc::channel(32);
+        let (workspaces, mut terminals, runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            4096,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events.clone(),
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        let terminal = terminals.values_mut().next().unwrap();
+        terminal.set_hook_authority_with_session_ref(
+            "herdr:antigravity_cli".into(),
+            "agy".into(),
+            AgentState::Idle,
+            None,
+            Some(crate::agent_resume::AgentSessionRef::id("conv-123").unwrap()),
+            Some(7),
+        );
+        terminal.metadata_tokens.patch(
+            HashMap::from([
+                ("custom_name".into(), Some("worker-a".into())),
+                ("custom_sort".into(), Some("1700000000".into())),
+            ]),
+            None,
+            std::time::Instant::now(),
+        );
+        let _ = terminal.set_terminal_title(Some("Worker A".into()));
+
+        let runtimes = crate::terminal::TerminalRuntimeRegistry::from(runtimes);
+        let snapshot = crate::persist::capture(&workspaces, &terminals, &runtimes, Some(0), 0);
+        let pane_id = workspaces[0].tabs[0].panes.keys().next().copied().unwrap();
+        let runtime = runtimes.values().next().unwrap();
+        runtime
+            .pause_handoff_reader(std::time::Duration::from_secs(2))
+            .unwrap();
+        let mut state = runtime.handoff_runtime_state(pane_id.raw());
+        state.terminal_title = Some("Worker A".into());
+        state.agent_state = terminals
+            .values()
+            .next()
+            .unwrap()
+            .handoff_agent_state(false);
+        let state = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        let mut imports = HashMap::from([(
+            pane_id.raw(),
+            crate::handoff_runtime::ImportedHandoffRuntime {
+                master_fd: runtime.duplicate_handoff_fd().unwrap(),
+                state,
+            },
+        )]);
+        let (restored_workspaces, restored_terminals, restored_runtimes) = restore_handoff(
+            &snapshot,
+            4096,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            &mut imports,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        )
+        .unwrap();
+        drop(restored_runtimes);
+        drop(runtimes);
+
+        let restored_pane = restored_workspaces[0].tabs[0]
+            .panes
+            .values()
+            .next()
+            .unwrap();
+        assert!(!restored_pane.seen);
+
+        let restored_terminal = restored_terminals.values().next().unwrap();
+        assert_eq!(restored_terminal.state, AgentState::Idle);
+        assert_eq!(restored_terminal.last_agent_completion_seq, Some(0));
+        assert_eq!(
+            restored_terminal.terminal_title.as_deref(),
+            Some("Worker A")
+        );
+        assert_eq!(
+            restored_terminal.metadata_tokens.values(),
+            HashMap::from([
+                ("custom_name".into(), "worker-a".into()),
+                ("custom_sort".into(), "1700000000".into()),
+            ])
+        );
+        let authority = restored_terminal
+            .hook_authority
+            .as_ref()
+            .expect("hook authority should survive handoff");
+        assert_eq!(authority.source, "herdr:antigravity_cli");
+        assert_eq!(authority.agent_label, "agy");
     }
 
     #[tokio::test]

@@ -28,9 +28,23 @@ pub struct HookAuthority {
 #[cfg(unix)]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HandoffAgentState {
-    authority: HookAuthority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authority: Option<HookAuthority>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     sequence: Option<u64>,
+    #[serde(default)]
     acquisition_pending: bool,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    metadata_tokens: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pane_seen: Option<bool>,
+}
+
+#[cfg(unix)]
+impl HandoffAgentState {
+    pub(crate) fn pane_seen(&self) -> Option<bool> {
+        self.pane_seen
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,28 +250,48 @@ impl TerminalState {
     }
 
     #[cfg(unix)]
-    pub(crate) fn handoff_agent_state(&self) -> Option<HandoffAgentState> {
-        if !self.live_full_lifecycle_hook_authority() {
+    pub(crate) fn handoff_agent_state(&self, pane_seen: bool) -> Option<HandoffAgentState> {
+        let authority = self.hook_authority.clone();
+        let sequence = authority
+            .as_ref()
+            .and_then(|authority| self.hook_report_sequences.get(&authority.source).copied());
+        let metadata_tokens = self.metadata_tokens.values();
+        let unseen = (!pane_seen).then_some(false);
+        if authority.is_none() && metadata_tokens.is_empty() && unseen.is_none() {
             return None;
         }
-        let authority = self.hook_authority.as_ref()?;
         Some(HandoffAgentState {
-            authority: authority.clone(),
-            sequence: self.hook_report_sequences.get(&authority.source).copied(),
+            authority,
+            sequence,
             acquisition_pending: self.agent_process_acquisition_pending,
+            metadata_tokens,
+            pane_seen: unseen,
         })
     }
 
     #[cfg(unix)]
     pub(crate) fn restore_handoff_agent_state(&mut self, snapshot: HandoffAgentState) {
-        if let Some(sequence) = snapshot.sequence {
-            self.hook_report_sequences
-                .insert(snapshot.authority.source.clone(), sequence);
+        if let Some(authority) = snapshot.authority {
+            if let Some(sequence) = snapshot.sequence {
+                self.hook_report_sequences
+                    .insert(authority.source.clone(), sequence);
+            }
+            self.detected_agent = crate::detect::parse_agent_label(&authority.agent_label);
+            self.state = authority.state;
+            self.hook_authority = Some(authority);
+            self.agent_process_acquisition_pending = snapshot.acquisition_pending;
         }
-        self.detected_agent = crate::detect::parse_agent_label(&snapshot.authority.agent_label);
-        self.state = snapshot.authority.state;
-        self.hook_authority = Some(snapshot.authority);
-        self.agent_process_acquisition_pending = snapshot.acquisition_pending;
+        if !snapshot.metadata_tokens.is_empty() {
+            let patch = snapshot
+                .metadata_tokens
+                .into_iter()
+                .map(|(key, value)| (key, Some(value)))
+                .collect();
+            self.metadata_tokens.patch(patch, None, Instant::now());
+        }
+        if snapshot.pane_seen == Some(false) && self.state == AgentState::Idle {
+            self.last_agent_completion_seq = Some(self.last_agent_state_change_seq.unwrap_or(0));
+        }
     }
 
     #[cfg(unix)]

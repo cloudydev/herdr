@@ -50,12 +50,15 @@ impl EndpointAgentPresentation {
             self.acknowledged.clear();
             self.completed.clear();
             self.working.clear();
-            self.acknowledged.extend(
-                snapshot
-                    .agents
-                    .iter()
-                    .map(|agent| (agent.pane_id.clone(), agent.state_change_seq)),
-            );
+            for agent in &snapshot.agents {
+                if agent.agent_status == AgentStatus::Done {
+                    self.completed
+                        .insert(agent.pane_id.clone(), agent.state_change_seq);
+                } else {
+                    self.acknowledged
+                        .insert(agent.pane_id.clone(), agent.state_change_seq);
+                }
+            }
         }
         let pane_ids: HashSet<&str> = snapshot
             .agents
@@ -138,9 +141,13 @@ impl EndpointAgentPresentation {
             else {
                 continue;
             };
-            let acknowledged = self.acknowledged.entry(agent.pane_id.clone()).or_default();
-            if *acknowledged < agent.state_change_seq {
-                *acknowledged = agent.state_change_seq;
+            if self
+                .acknowledged
+                .get(&agent.pane_id)
+                .is_none_or(|seq| *seq < agent.state_change_seq)
+            {
+                self.acknowledged
+                    .insert(agent.pane_id.clone(), agent.state_change_seq);
                 changed = true;
             }
         }
@@ -274,12 +281,14 @@ mod tests {
     }
 
     #[test]
-    fn first_snapshot_establishes_an_idle_baseline_without_server_seen_authority() {
+    fn first_snapshot_preserves_server_done_until_acknowledged() {
         let mut presentation = EndpointAgentPresentation::default();
-        let mut snapshot = snapshot(AgentStatus::Done, 4, 1);
+        let mut snapshot = snapshot(AgentStatus::Done, 0, 1);
 
         presentation.project_snapshot(&mut snapshot);
+        assert_eq!(snapshot.agents[0].agent_status, AgentStatus::Done);
 
+        assert!(presentation.acknowledge_surface(&mut snapshot, &surface(1), Some(true)));
         assert_eq!(snapshot.agents[0].agent_status, AgentStatus::Idle);
     }
 

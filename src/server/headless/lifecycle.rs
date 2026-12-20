@@ -49,7 +49,10 @@ impl HeadlessServer {
         for ws in &self.app.state.workspaces {
             for tab in &ws.tabs {
                 for (pane_id, pane) in &tab.panes {
-                    pane_by_terminal.insert(pane.attached_terminal_id.clone(), pane_id.raw());
+                    pane_by_terminal.insert(
+                        pane.attached_terminal_id.clone(),
+                        (pane_id.raw(), pane.seen),
+                    );
                 }
             }
         }
@@ -79,12 +82,12 @@ impl HeadlessServer {
 
         let mut handoff_entries = Vec::new();
         for (terminal_id, runtime) in self.app.terminal_runtimes.iter() {
-            let Some(pane_id) = pane_by_terminal.get(terminal_id).copied() else {
+            let Some((pane_id, pane_seen)) = pane_by_terminal.get(terminal_id).copied() else {
                 continue;
             };
             let mut handoff_runtime = runtime.handoff_runtime_state(pane_id);
             if let Some(terminal) = self.app.state.terminals.get(terminal_id) {
-                handoff_runtime.agent_state = terminal.handoff_agent_state();
+                handoff_runtime.agent_state = terminal.handoff_agent_state(pane_seen);
                 handoff_runtime.program_status =
                     terminal.handoff_program_status(runtime.latest_program_status_report());
             }
