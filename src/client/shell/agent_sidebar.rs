@@ -49,6 +49,33 @@ pub(super) fn ordered_agent_pane_ids(
         .collect()
 }
 
+pub(super) fn attention_tier(status: crate::api::schema::AgentStatus) -> Option<u8> {
+    match status {
+        crate::api::schema::AgentStatus::Blocked => Some(0),
+        crate::api::schema::AgentStatus::Done => Some(1),
+        _ => None,
+    }
+}
+
+pub(super) fn attention_agent_pane_ids(
+    snapshot: &ClientShellSnapshot,
+    sort: crate::config::AgentPanelSortConfig,
+) -> Vec<String> {
+    let mut pending = ordered_agent_pane_ids(snapshot, sort)
+        .into_iter()
+        .filter_map(|pane_id| {
+            let status = snapshot
+                .agents
+                .iter()
+                .find(|agent| agent.pane_id == pane_id)?
+                .agent_status;
+            Some((attention_tier(status)?, pane_id))
+        })
+        .collect::<Vec<_>>();
+    pending.sort_by_key(|(tier, _)| *tier);
+    pending.into_iter().map(|(_, pane_id)| pane_id).collect()
+}
+
 pub(super) fn render_agent_panel(
     buffer: &mut Buffer,
     area: Rect,

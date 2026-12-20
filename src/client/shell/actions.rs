@@ -172,6 +172,58 @@ impl ClientShellState {
                 if self.handle_endpoint_navigation(action, outcome) {
                     return;
                 }
+                if action == crate::input::KeybindAction::NextAttention {
+                    if let Some(snapshot) = self.snapshot.as_deref() {
+                        let pending = super::agent_sidebar::attention_agent_pane_ids(
+                            snapshot,
+                            self.config.agent_panel_sort,
+                        );
+                        if pending.is_empty() {
+                            self.show_status_feedback(
+                                "no pending agents",
+                                std::time::Instant::now(),
+                            );
+                            outcome.repaint = true;
+                            return;
+                        }
+                        let current = pending.iter().position(|pane_id| {
+                            Some(pane_id.as_str()) == snapshot.focused_pane_id.as_deref()
+                        });
+                        if pending.len() == 1 && current == Some(0) {
+                            self.show_status_feedback(
+                                "no other pending agents",
+                                std::time::Instant::now(),
+                            );
+                            outcome.repaint = true;
+                            return;
+                        }
+                        let next = current.map_or(0, |index| (index + 1) % pending.len());
+                        let pane_id = pending[next].clone();
+                        if !self
+                            .hits
+                            .agents
+                            .iter()
+                            .any(|(_, visible_pane_id)| visible_pane_id == &pane_id)
+                        {
+                            if let Some(sidebar_idx) = super::agent_sidebar::ordered_agent_pane_ids(
+                                snapshot,
+                                self.config.agent_panel_sort,
+                            )
+                            .iter()
+                            .position(|id| id == &pane_id)
+                            {
+                                self.agent_scroll = sidebar_idx.min(self.hits.agent_max_scroll);
+                            }
+                        }
+                        self.push_endpoint_method(
+                            crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {
+                                pane_id,
+                            }),
+                            outcome,
+                        );
+                    }
+                    return;
+                }
                 if let Some(method) = self.endpoint_method_for_action(action) {
                     self.push_endpoint_method(method, outcome);
                     return;

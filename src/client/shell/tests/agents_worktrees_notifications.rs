@@ -1021,6 +1021,101 @@ fn active_agent_view_controls_sidebar_order_and_focus_indices() {
 }
 
 #[test]
+fn next_attention_cycles_blocked_before_done_and_reports_empty_queue() {
+    let make_agent =
+        |pane_id: &str, status: AgentStatus, seq: u64, focused: bool| ClientShellAgent {
+            pane_id: pane_id.into(),
+            workspace_id: "ws_1".into(),
+            tab_id: format!("tab_{pane_id}"),
+            name: Some(pane_id.into()),
+            display_agent: None,
+            agent: Some("agy".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: status,
+            state_change_seq: seq,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused,
+        };
+
+    let press = |state: &mut ClientShellState| {
+        let mut outcome = ClientShellInput::default();
+        state.record_binding(
+            crate::input::KeybindMatch::Action(crate::input::KeybindAction::NextAttention),
+            &mut outcome,
+        );
+        outcome.actions.into_iter().find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match request.method {
+                crate::api::schema::Method::PaneFocus(target) => Some(target.pane_id),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+
+    let mut snap = snapshot();
+    snap.revision = 1;
+    snap.focused_pane_id = Some("pane_work".into());
+    snap.agents = vec![
+        make_agent("pane_work", AgentStatus::Working, 10, true),
+        make_agent("pane_done", AgentStatus::Working, 9, false),
+        make_agent("pane_idle", AgentStatus::Idle, 8, false),
+        make_agent("pane_blocked", AgentStatus::Blocked, 7, false),
+    ];
+    state.set_snapshot(Box::new(snap.clone()));
+
+    snap.revision = 2;
+    snap.agents[1].agent_status = AgentStatus::Idle;
+    snap.agents[1].state_change_seq = 11;
+    state.set_snapshot(Box::new(snap.clone()));
+
+    assert_eq!(press(&mut state).as_deref(), Some("pane_blocked"));
+
+    snap.revision = 3;
+    snap.focused_pane_id = Some("pane_blocked".into());
+    snap.agents[0].focused = false;
+    snap.agents[3].focused = true;
+    state.set_snapshot(Box::new(snap.clone()));
+    assert_eq!(press(&mut state).as_deref(), Some("pane_done"));
+
+    snap.revision = 4;
+    snap.agents = vec![
+        make_agent("pane_work", AgentStatus::Working, 10, false),
+        make_agent("pane_blocked", AgentStatus::Blocked, 7, true),
+    ];
+    snap.focused_pane_id = Some("pane_blocked".into());
+    state.set_snapshot(Box::new(snap.clone()));
+    assert_eq!(press(&mut state), None);
+    assert_eq!(
+        state
+            .copy_feedback
+            .as_ref()
+            .map(|feedback| feedback.message.as_str()),
+        Some("no other pending agents")
+    );
+
+    snap.revision = 5;
+    snap.agents = vec![
+        make_agent("pane_work", AgentStatus::Working, 10, true),
+        make_agent("pane_idle", AgentStatus::Idle, 8, false),
+    ];
+    snap.focused_pane_id = Some("pane_work".into());
+    state.set_snapshot(Box::new(snap));
+    assert_eq!(press(&mut state), None);
+    assert_eq!(
+        state
+            .copy_feedback
+            .as_ref()
+            .map(|feedback| feedback.message.as_str()),
+        Some("no pending agents")
+    );
+}
+
+#[test]
 fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     let path = std::env::temp_dir().join(format!(
         "herdr-shell-agent-sort-{}-{}.json",

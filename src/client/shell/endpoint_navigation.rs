@@ -166,6 +166,51 @@ impl ClientShellState {
             );
             return true;
         }
+        if action == KeybindAction::NextAttention {
+            let agents = super::aggregate_navigation::online_attention_agent_targets(
+                &self.endpoints,
+                &self.active_endpoint_id,
+                self.config.agent_panel_sort,
+            );
+            if agents.is_empty() {
+                self.show_status_feedback("no pending agents", std::time::Instant::now());
+                outcome.repaint = true;
+                return true;
+            }
+            let focused = self
+                .snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.focused_pane_id.as_deref());
+            let current = agents.iter().position(|target| {
+                target.endpoint_id == self.active_endpoint_id
+                    && Some(target.pane_id.as_str()) == focused
+            });
+            if agents.len() == 1 && current == Some(0) {
+                self.show_status_feedback("no other pending agents", std::time::Instant::now());
+                outcome.repaint = true;
+                return true;
+            }
+            let next = current.map_or(0, |index| (index + 1) % agents.len());
+            let target = &agents[next];
+            if self.focus_or_activate(
+                target.endpoint_id.clone(),
+                ClientEndpointFocusTarget::Pane(target.pane_id.clone()),
+                outcome,
+            ) {
+                if target.endpoint_id == self.active_endpoint_id {
+                    self.reveal_endpoint_agent(
+                        &target.endpoint_id,
+                        &target.pane_id,
+                        self.hits.agent_body.height,
+                    );
+                } else {
+                    self.pending_agent_reveal =
+                        Some((target.endpoint_id.clone(), target.pane_id.clone()));
+                }
+                outcome.repaint = true;
+            }
+            return true;
+        }
         if matches!(
             action,
             KeybindAction::PreviousAgent | KeybindAction::NextAgent | KeybindAction::FocusAgent(_)

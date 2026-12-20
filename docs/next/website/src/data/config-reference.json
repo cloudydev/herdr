@@ -626,6 +626,12 @@
           "description": "Focus the next agent shown in the agent panel. Unset by default."
         },
         {
+          "key": "keys.next_attention",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Cycle through agents awaiting attention (blocked or unread done). Unset by default."
+        },
+        {
           "key": "keys.focus_agent",
           "type": "keybinding",
           "default": "unset",

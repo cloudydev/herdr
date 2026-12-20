@@ -275,6 +275,29 @@ pub(super) fn online_agent_targets(
         .collect()
 }
 
+pub(super) fn online_attention_agent_targets(
+    endpoints: &[ClientShellEndpoint],
+    active_endpoint_id: &ClientEndpointId,
+    sort: crate::config::AgentPanelSortConfig,
+) -> Vec<AggregateAgentTarget> {
+    let mut pending = aggregate_agent_rows(endpoints, active_endpoint_id, sort)
+        .into_iter()
+        .filter(|row| !row.endpoint.stale())
+        .filter_map(|row| {
+            let tier = super::agent_sidebar::attention_tier(row.agent.agent_status)?;
+            Some((
+                tier,
+                AggregateAgentTarget {
+                    endpoint_id: row.endpoint.endpoint_id.clone(),
+                    pane_id: row.agent.pane_id.clone(),
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    pending.sort_by_key(|(tier, _)| *tier);
+    pending.into_iter().map(|(_, target)| target).collect()
+}
+
 pub(super) fn navigator_rows(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,

@@ -1893,11 +1893,19 @@ impl ClientShellState {
         if !self.config.clipboard_toast_enabled {
             return false;
         }
+        self.show_status_feedback("copied to clipboard", now);
+        true
+    }
+
+    pub(super) fn show_status_feedback(
+        &mut self,
+        message: impl Into<String>,
+        now: std::time::Instant,
+    ) {
         self.copy_feedback = Some(crate::app::state::CopyFeedback {
-            message: "copied to clipboard".to_owned(),
+            message: message.into(),
         });
         self.copy_feedback_deadline = Some(now + std::time::Duration::from_secs(2));
-        true
     }
 
     pub(crate) fn tick_copy_feedback(&mut self, now: std::time::Instant) -> bool {
