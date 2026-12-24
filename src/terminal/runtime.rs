@@ -252,7 +252,7 @@ impl TerminalRuntime {
 
     pub(crate) fn sync_detection_authority(&self, terminal: &super::TerminalState) {
         use crate::pane::DetectionAuthority;
-        let authority = if terminal.program_status_active() {
+        let authority = if terminal.program_status_owns_detection() {
             DetectionAuthority::Program
         } else if terminal.full_lifecycle_hook_authority_active() {
             DetectionAuthority::Hook

@@ -1476,7 +1476,7 @@ impl AppState {
                 observed_at,
             } => self
                 .update_terminal_state(pane_id, |terminal| {
-                    (!terminal.program_status_active()).then(|| {
+                    (!terminal.program_status_owns_detection()).then(|| {
                         terminal.set_detected_state_with_screen_signals_at(
                             agent,
                             state,
